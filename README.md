@@ -24,12 +24,10 @@
 ## Install
 
 ```sh
-mkdir -p ~/bin
-curl -fsSL https://raw.githubusercontent.com/baldwinsung/oask/main/oask -o ~/bin/oask
-chmod +x ~/bin/oask
+curl -fsSL https://raw.githubusercontent.com/baldwinsung/oask/main/install.sh | sh
 ```
 
-It is one Python 3 file using only the standard library. Need a server? [mac-ollama-setup](https://github.com/baldwinsung/mac-ollama-setup) sets one up on a Mac and installs `oask` for you.
+This puts `oask` in `~/bin`. It is one Python 3 file using only the standard library. Need a server? [mac-ollama-setup](https://github.com/baldwinsung/mac-ollama-setup) sets one up on a Mac and installs `oask` for you.
 
 ## Use
 
