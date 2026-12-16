@@ -1,0 +1,148 @@
+#!/usr/bin/env python3
+"""oask -- ask a local Ollama model a question from the terminal.
+
+  oask "question"               ask the default model
+  oask -m gemma3:12b "question" pick a model
+  cat file | oask "summarize"   the file is sent along with the question
+  oask --test                   is the server up, and how fast is it?
+  oask --bench                  tokens/s for every installed model
+  oask --list                   installed models
+  oask --set-url http://host:11434    remember another machine
+
+Server, first match: --url, $OASK_URL, ~/.config/oask/url, $OLLAMA_HOST,
+http://127.0.0.1:11434. Default model: -m, $OASK_MODEL, else the first
+installed of qwen3, gemma3, or whatever is there.
+
+https://github.com/baldwinsung/oask  (MIT)
+Written by Claude (Anthropic) in Claude Code. Provided as is, without warranty.
+Not affiliated with Ollama.
+"""
+import argparse, json, os, stat, sys, urllib.error, urllib.request
+
+VERSION = "1.0.0"
+CONFIG = os.path.join(os.path.expanduser("~"), ".config", "oask", "url")
+# Ollama is on this machine or the local network: never go through a proxy.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+PREFER = ("qwen3", "gemma3")
+
+
+def normalize(url):
+    url = url.strip().rstrip("/")
+    if "://" not in url:
+        url = "http://" + url
+    scheme, rest = url.split("://", 1)
+    if ":" not in rest.split("]")[-1]:
+        rest += ":11434"
+    return scheme + "://" + rest.replace("0.0.0.0", "127.0.0.1")
+
+
+def server(flag):
+    saved = ""
+    if os.path.exists(CONFIG):
+        with open(CONFIG) as f:
+            saved = f.read().strip()
+    return normalize(flag or os.environ.get("OASK_URL") or saved
+                     or os.environ.get("OLLAMA_HOST") or "127.0.0.1")
+
+
+def call(url, path, body=None, timeout=600):
+    data = None if body is None else json.dumps(body).encode()
+    req = urllib.request.Request(url + path, data, {"Content-Type": "application/json"})
+    with OPENER.open(req, timeout=timeout) as r:
+        for line in r:
+            d = json.loads(line)
+            if d.get("error"):
+                sys.exit("oask: " + d["error"])
+            yield d
+
+
+def installed(url):
+    return sorted(m["name"] for m in next(call(url, "/api/tags", timeout=10))["models"])
+
+
+def default_model(url):
+    names = installed(url)
+    if not names:
+        sys.exit("oask: no models yet. Get one with: ollama pull qwen3:8b")
+    for p in PREFER:
+        for n in names:
+            if n.startswith(p + ":"):
+                return n
+    return names[0]
+
+
+def generate(url, model, prompt, stream):
+    body = {"model": model, "prompt": prompt, "stream": stream}
+    if model.startswith("qwen3"):
+        body["think"] = False  # skip the long reasoning step
+    return call(url, "/api/generate", body)
+
+
+def speed(url, model):
+    d = list(generate(url, model, "Explain how DNS resolution works in about 100 words.", False))[-1]
+    return "load %5.1f s   %5.1f tokens/s" % (
+        d.get("load_duration", 0) / 1e9, d["eval_count"] / d["eval_duration"] * 1e9)
+
+
+def paint(code, text):
+    if sys.stdout.isatty() and not os.environ.get("NO_COLOR"):
+        return "\033[%sm%s\033[0m" % (code, text)
+    return text
+
+
+def main():
+    p = argparse.ArgumentParser(prog="oask", description="Ask a local Ollama model a question.")
+    p.add_argument("question", nargs="*")
+    p.add_argument("-m", "--model", default=os.environ.get("OASK_MODEL"))
+    p.add_argument("--url", help="Ollama server, e.g. http://my-mac.local:11434")
+    p.add_argument("--set-url", metavar="URL", help="remember this server")
+    p.add_argument("--test", action="store_true")
+    p.add_argument("--bench", action="store_true")
+    p.add_argument("--list", action="store_true")
+    p.add_argument("--version", action="version", version="oask " + VERSION)
+    a = p.parse_args()
+
+    if a.set_url:
+        os.makedirs(os.path.dirname(CONFIG), exist_ok=True)
+        with open(CONFIG, "w") as f:
+            f.write(normalize(a.set_url) + "\n")
+        print("saved", normalize(a.set_url), "in", CONFIG)
+        return
+
+    url = server(a.url)
+    try:
+        if a.list:
+            print("\n".join(installed(url)))
+            return
+        if a.test:
+            version = next(call(url, "/api/version", timeout=10))["version"]
+            print("%s Ollama %s at %s" % (paint("1;32", "✓"), version, url))
+            names = installed(url)
+            print("%s models: %s" % (paint("1;32", "✓"), ", ".join(names) or "none"))
+            model = a.model or default_model(url)
+            print("%s %s answers   %s" % (paint("1;32", "✓"), model, speed(url, model)))
+            return
+        if a.bench:
+            for m in ([a.model] if a.model else installed(url)):
+                print("%-20s %s" % (m, speed(url, m)), flush=True)
+            return
+        prompt = " ".join(a.question)
+        mode = os.fstat(0).st_mode  # read only a real pipe or file
+        if stat.S_ISFIFO(mode) or stat.S_ISREG(mode):
+            prompt = (prompt + "\n\n" + sys.stdin.read()).strip()
+        if not prompt:
+            p.print_help()
+            sys.exit(2)
+        for d in generate(url, a.model or default_model(url), prompt, True):
+            print(d.get("response", ""), end="", flush=True)
+        print()
+    except urllib.error.HTTPError as e:
+        sys.exit("oask: %s %s" % (e.code, e.read().decode(errors="replace")))
+    except OSError as e:
+        sys.exit("oask: cannot reach %s (%s). Is Ollama running there?" % (url, e))
+    except KeyboardInterrupt:
+        sys.exit(130)
+
+
+if __name__ == "__main__":
+    main()
