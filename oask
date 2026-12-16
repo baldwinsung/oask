@@ -13,13 +13,15 @@ Server, first match: --url, $OASK_URL, ~/.config/oask/url, $OLLAMA_HOST,
 http://127.0.0.1:11434. Default model: -m, $OASK_MODEL, else the first
 installed of qwen3, gemma3, or whatever is there.
 
+Long input gets a bigger context window, up to $OASK_MAX_CTX (default 16384).
+
 https://github.com/baldwinsung/oask  (MIT)
 Written by Claude (Anthropic) in Claude Code. Provided as is, without warranty.
 Not affiliated with Ollama.
 """
 import argparse, json, os, stat, sys, urllib.error, urllib.request
 
-VERSION = "1.0.0"
+VERSION = "1.0.1"
 CONFIG = os.path.join(os.path.expanduser("~"), ".config", "oask", "url")
 # Ollama is on this machine or the local network: never go through a proxy.
 OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}))
@@ -71,8 +73,30 @@ def default_model(url):
     return names[0]
 
 
+def window(prompt):
+    """Context window to ask for, or None to keep the server's own.
+
+    Ollama silently drops whatever does not fit (often only 4096 tokens), so ask
+    for more when the input is long. The size is an estimate, on the safe side."""
+    limit = int(os.environ.get("OASK_MAX_CTX") or 16384)
+    need = len(prompt.encode()) // 3 + 1024  # input, plus room for the answer
+    if need <= 4096:
+        return None
+    if need > limit:
+        print("oask: warning: this input may not fit in %d tokens, so the model may "
+              "see only part of it (raise OASK_MAX_CTX, or send less)" % limit, file=sys.stderr)
+        return limit
+    size = 8192
+    while size < need:
+        size *= 2
+    return min(size, limit)
+
+
 def generate(url, model, prompt, stream):
     body = {"model": model, "prompt": prompt, "stream": stream}
+    ctx = window(prompt)
+    if ctx:
+        body["options"] = {"num_ctx": ctx}
     if model.startswith("qwen3"):
         body["think"] = False  # skip the long reasoning step
     return call(url, "/api/generate", body)

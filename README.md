@@ -44,6 +44,10 @@ It is one Python 3 file using only the standard library. Need a server? [mac-oll
 
 Each question stands alone: there is no chat history.
 
+## Long input
+
+Ollama silently drops text that does not fit its context window, which is often only 4096 tokens. For long input `oask` asks for a bigger one, up to 16384 tokens, and warns you if the text may still not fit. Set `OASK_MAX_CTX` to change the limit. A bigger window uses more memory and is slower.
+
 ## A server on another machine
 
 ```sh
